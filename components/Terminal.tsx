@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { findCommand, parse, type Theme } from './commands'
+import Link from 'next/link'
+import { QUICK_LINKS, findCommand, parse, type CmdCtx, type Theme } from './commands'
+import { RunContext } from './RunLink'
 import { formatPrompt } from './fs'
+import { relativizeCommand } from './paths'
 import { SlashMenu, filteredSlashCommands } from './SlashMenu'
 import { CompletionsMenu } from './CompletionsMenu'
 import { complete } from './complete'
@@ -16,11 +19,6 @@ type Entry = {
   hidePrompt?: boolean
 }
 
-type TourStep = {
-  note: ReactNode
-  command?: string
-}
-
 type GuideOption = {
   label: string
   hint: string
@@ -28,99 +26,21 @@ type GuideOption = {
 }
 
 const THEME_KEY = 'mtif-theme'
-const TOUR_TYPE_DELAY_MS = 62
-const TOUR_NOTE_PAUSE_MS = 360
-const TOUR_COMMAND_PAUSE_MS = 420
-
-const TOUR_STEPS: TourStep[] = [
-  {
-    note: (
-      <p className="term-para">
-        This site works like a tiny Linux-style filesystem. The prompt shows
-        where you are, and commands let you move around.
-      </p>
-    ),
-  },
-  {
-    note: (
-      <p className="term-para term-para--dim">
-        <span className="term-cmdname">ls</span> lists the files and directories
-        in your current directory.
-      </p>
-    ),
-    command: 'ls',
-  },
-  {
-    note: (
-      <p className="term-para term-para--dim">
-        <span className="term-cmdname">cat</span>, short for concatenate, prints
-        a file&apos;s contents in the terminal.
-      </p>
-    ),
-    command: 'cat about.md',
-  },
-  {
-    note: (
-      <p className="term-para term-para--dim">
-        <span className="term-cmdname">cd</span>, short for change directory,
-        moves into a directory.
-      </p>
-    ),
-    command: 'cd team',
-  },
-  {
-    note: (
-      <p className="term-para term-para--dim">
-        Now that we are in <span className="term-cmdname">team</span>, list who
-        is here.
-      </p>
-    ),
-    command: 'ls',
-  },
-  {
-    note: <p className="term-para term-para--dim">Read Karthik&apos;s file.</p>,
-    command: 'cat karthik-kaligotla.md',
-  },
-  {
-    note: <p className="term-para term-para--dim">Read Vivasvat&apos;s file too.</p>,
-    command: 'cat vivasvat-rastogi.md',
-  },
-  {
-    note: (
-      <p className="term-para term-para--dim">
-        <span className="term-cmdname">..</span> means the parent directory, so{' '}
-        <span className="term-cmdname">cd ..</span> moves back up one level.
-      </p>
-    ),
-    command: 'cd ..',
-  },
-  {
-    note: (
-      <p className="term-para">
-        That is the core loop: <span className="term-cmdname">ls</span> to look,{' '}
-        <span className="term-cmdname">cd</span> to move, and{' '}
-        <span className="term-cmdname">cat</span> to read. We also added a few
-        extra commands just for fun, because we like going above and beyond.
-        Type <span className="term-cmdname">?</span> later to see everything.
-      </p>
-    ),
-    command: 'figlet hello from mtif',
-  },
-]
-
 const GUIDE_OPTIONS: GuideOption[] = [
   { label: 'About the fund', hint: 'read about.md', commands: ['cat /about.md'] },
-  { label: 'Team', hint: 'list team files', commands: ['ls /team'] },
+  { label: 'Team', hint: 'list team files', commands: ['cd /team && ls'] },
   {
     label: 'Co-presidents',
     hint: 'view Karthik and Vivasvat',
     commands: ['cat /team/karthik-kaligotla.md', 'cat /team/vivasvat-rastogi.md'],
   },
-  { label: 'Portfolio', hint: 'list portfolio years', commands: ['ls /portfolio'] },
+  { label: 'How we work', hint: 'read model.md', commands: ['cat /model.md'] },
+  { label: 'Engagements', hint: 'current companies', commands: ['cd /engagements && ls'] },
+  { label: 'Past engagements', hint: 'the grant years', commands: ['cd /engagements/past && tree'] },
   { label: 'Apply', hint: 'read application info', commands: ['cat /apply.md'] },
   { label: 'Contact', hint: 'read contact.md', commands: ['cat /contact.md'] },
   { label: 'Blog', hint: 'open blog page', commands: ['/blog'] },
-  { label: 'Teach me the terminal', hint: 'start tour', commands: ['tour'] },
+  { label: 'Read as a normal page', hint: 'open /read', commands: ['read'] },
 ]
 
 function readTheme(): Theme {
@@ -140,12 +60,8 @@ export function Terminal() {
   const [slashIndex, setSlashIndex] = useState(0)
   const [completions, setCompletions] = useState<{ name: string; isDir: boolean }[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [hintDismissed, setHintDismissed] = useState(false)
-  const [tourStep, setTourStep] = useState<number | null>(null)
-  const [tourBusy, setTourBusy] = useState(false)
   const [guideOpen, setGuideOpen] = useState(false)
   const [guideIndex, setGuideIndex] = useState(0)
-  const [companionDismissed, setCompanionDismissed] = useState(true)
   const [reducedMotion, setReducedMotion] = useState(false)
 
   const inputRef = useRef<HTMLInputElement>(null)
@@ -173,42 +89,13 @@ export function Terminal() {
     setEntries([])
   }, [])
 
-  const addSystemEntry = useCallback(
-    (output: ReactNode) => {
-      const entryId = ++idRef.current
-      setEntries((e) => [
-        ...e,
-        { id: entryId, cwd, input: '', output, hidePrompt: true },
-      ])
-    },
-    [cwd],
-  )
-
-  const dismissCompanion = useCallback(() => {
-    setCompanionDismissed(true)
-  }, [])
-
-  const startTour = useCallback(() => {
-    setTourStep(0)
-    setTourBusy(false)
-    setGuideOpen(false)
-    setCompletions(null)
-    setSlashOpen(false)
-    setHintDismissed(true)
-    dismissCompanion()
-    inputRef.current?.focus()
-  }, [dismissCompanion])
-
   const openGuide = useCallback(() => {
     setGuideOpen(true)
     setGuideIndex(0)
-    setTourStep(null)
     setCompletions(null)
     setSlashOpen(false)
-    setHintDismissed(true)
-    dismissCompanion()
     inputRef.current?.focus()
-  }, [dismissCompanion])
+  }, [])
 
   const runLine = useCallback(
     (raw: string, options?: { skipHistory?: boolean }) => {
@@ -219,102 +106,63 @@ export function Terminal() {
       }
       setHistoryIdx(null)
       setError(null)
-      if (!options?.skipHistory) setHintDismissed(true)
 
-      const { name, args } = parse(trimmed)
-      const cmd = findCommand(name)
       const entryCwd = cwd
       const entryId = ++idRef.current
-
-      if (!cmd) {
-        setEntries((e) => [
-          ...e,
-          {
-            id: entryId,
-            cwd: entryCwd,
-            input: trimmed,
-            output: (
-              <p className="term-line term-line--err">
-                command not found: {name} - try &apos;guide&apos;, &apos;tour&apos;, or &apos;help&apos;
-              </p>
-            ),
-          },
-        ])
-        return
-      }
-
-      const output = cmd.run(args, {
-        cwd,
-        setCwd,
-        clear,
-        setTheme,
-        theme,
-        navigate,
-        history,
-        startTour,
-        openGuide,
-      })
-
-      if (cmd.name === 'clear' || cmd.name === '/clear') return
-      setEntries((e) => [...e, { id: entryId, cwd: entryCwd, input: trimmed, output }])
-    },
-    [clear, cwd, history, navigate, openGuide, setTheme, startTour, theme],
-  )
-
-  const runTourCommand = useCallback(
-    (command: string) => {
-      const typeAndRun = async () => {
-        setTourBusy(true)
-        setInput('')
-        if (reducedMotion) {
-          setInput(command)
-        } else {
-          for (let i = 1; i <= command.length; i++) {
-            setInput(command.slice(0, i))
-            await new Promise((resolve) => window.setTimeout(resolve, TOUR_TYPE_DELAY_MS))
-          }
-          await new Promise((resolve) => window.setTimeout(resolve, TOUR_COMMAND_PAUSE_MS))
+      // `a && b` runs in order, with each step seeing the directory the last one left.
+      let localCwd = cwd
+      const outputs: ReactNode[] = []
+      let cleared = false
+      for (const segment of trimmed.split('&&').map((p) => p.trim()).filter(Boolean)) {
+        const { name, args } = parse(segment)
+        const cmd = findCommand(name)
+        if (!cmd) {
+          outputs.push(
+            <p key={outputs.length} className="term-line term-line--err">
+              command not found: {name} - try &apos;help&apos;, &apos;guide&apos;, or just click something
+            </p>,
+          )
+          break
         }
-        nextScrollModeRef.current = 'entry-start'
-        runLine(command, { skipHistory: true })
-        setInput('')
-        setTourBusy(false)
-        setTourStep((step) => (step === null ? null : Math.min(step + 1, TOUR_STEPS.length)))
+        const ctx: CmdCtx = {
+          cwd: localCwd,
+          setCwd: (p: string) => {
+            localCwd = p
+            setCwd(p)
+          },
+          clear,
+          setTheme,
+          theme,
+          navigate,
+          history,
+          openGuide,
+        }
+        if (cmd.name === 'clear' || cmd.name === '/clear') cleared = true
+        const out = cmd.run(args, ctx)
+        if (out) outputs.push(<div key={outputs.length}>{out}</div>)
       }
-      void typeAndRun()
+
+      if (cleared) return
+      setEntries((e) => [
+        ...e,
+        { id: entryId, cwd: entryCwd, input: trimmed, output: outputs.length ? outputs : null },
+      ])
     },
-    [reducedMotion, runLine],
+    [clear, cwd, history, navigate, openGuide, setTheme, theme],
   )
 
-  const advanceTour = useCallback(() => {
-    if (tourStep === null || tourBusy) return
-    if (tourStep >= TOUR_STEPS.length) {
-      setTourStep(null)
+  /** Clicking a highlighted name: show it being typed, then run it. */
+  const runFromClick = useCallback(
+    (command: string) => {
+      setGuideOpen(false)
+      setSlashOpen(false)
+      setCompletions(null)
       setInput('')
-      inputRef.current?.focus()
-      return
-    }
-
-    const step = TOUR_STEPS[tourStep]
-    setTourBusy(true)
-    addSystemEntry(
-      <div className="term-output term-tour-note">
-        <p className="term-line term-line--dim">tour {tourStep + 1}/{TOUR_STEPS.length}</p>
-        {step.note}
-      </div>,
-    )
-
-    if (tourStep === 0 && cwd !== '/') {
-      window.setTimeout(() => runTourCommand('cd ~'), reducedMotion ? 0 : TOUR_NOTE_PAUSE_MS)
-      return
-    }
-    if (step.command) {
-      window.setTimeout(() => runTourCommand(step.command!), reducedMotion ? 0 : TOUR_NOTE_PAUSE_MS)
-      return
-    }
-    setTourBusy(false)
-    setTourStep((stepIdx) => (stepIdx === null ? null : Math.min(stepIdx + 1, TOUR_STEPS.length)))
-  }, [addSystemEntry, cwd, reducedMotion, runTourCommand, tourBusy, tourStep])
+      nextScrollModeRef.current = 'entry-start'
+      runLine(command)
+    },
+    [runLine],
+  )
 
   const selectGuideOption = useCallback(
     (index: number) => {
@@ -332,20 +180,15 @@ export function Terminal() {
     seededRef.current = true
     const initial = readTheme()
     setTheme(initial)
-    setCompanionDismissed(false)
     setReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     runLine('whoami', { skipHistory: true })
     runLine('ls', { skipHistory: true })
   }, [runLine, setTheme])
 
   useEffect(() => {
-    if (tourStep === 0 && !tourBusy) advanceTour()
-  }, [advanceTour, tourBusy, tourStep])
-
-  useEffect(() => {
     const behavior: ScrollBehavior = reducedMotion ? 'auto' : 'smooth'
 
-    if (!companionDismissed && entries.length <= 2) {
+    if (entries.length <= 2) {
       requestAnimationFrame(() => {
         mainRef.current?.scrollTo({ top: 0, behavior: 'auto' })
       })
@@ -378,7 +221,7 @@ export function Terminal() {
       const main = mainRef.current
       if (main) main.scrollTo({ top: main.scrollHeight, behavior })
     })
-  }, [companionDismissed, entries.length, reducedMotion])
+  }, [entries.length, reducedMotion])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -388,7 +231,7 @@ export function Terminal() {
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable)
-      if (!typing && e.key === '/' && tourStep === null) {
+      if (!typing && e.key === '/') {
         e.preventDefault()
         inputRef.current?.focus()
         setInput('/')
@@ -399,14 +242,10 @@ export function Terminal() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tourStep])
+  }, [])
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (tourStep !== null) {
-      advanceTour()
-      return
-    }
     if (guideOpen) {
       selectGuideOption(guideIndex)
       return
@@ -428,7 +267,6 @@ export function Terminal() {
   }
 
   const onChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (tourStep !== null) return
     const v = e.target.value
     setInput(v)
     if (error) setError(null)
@@ -443,24 +281,6 @@ export function Terminal() {
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (tourStep !== null) {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setTourStep(null)
-        setTourBusy(false)
-        setInput('')
-      } else if (e.key === 'Enter' || e.key === 'ArrowRight') {
-        e.preventDefault()
-        advanceTour()
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault()
-        setTourStep((step) => (step === null ? null : Math.max(0, step - 1)))
-      } else {
-        e.preventDefault()
-      }
-      return
-    }
-
     if (guideOpen) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -496,7 +316,6 @@ export function Terminal() {
           theme,
           navigate,
           history,
-          startTour,
           openGuide,
         })
         const entryId = ++idRef.current
@@ -584,6 +403,8 @@ export function Terminal() {
     }
   }
 
+  const runContext = useMemo(() => ({ run: runFromClick, cwd }), [runFromClick, cwd])
+
   const promptPath = useMemo(() => formatPrompt(cwd), [cwd])
 
   const focusInput = () => {
@@ -591,7 +412,18 @@ export function Terminal() {
   }
 
   return (
-    <div className={`term-shell${tourStep !== null ? ' term-shell--tour' : ''}`}>
+    <RunContext.Provider value={runContext}>
+    <div className="term-shell">
+      <header className="term-topbar">
+        <span className="term-topbar-brand">
+          <span className="term-brand-prompt">mtif</span>
+          <span className="term-brand-sep">://</span>
+          <span className="term-brand-path">ai transformation</span>
+        </span>
+        <Link className="term-topbar-read" href="/read/">
+          view as page <span aria-hidden="true">&rarr;</span>
+        </Link>
+      </header>
       <main
         ref={mainRef}
         className="term-main"
@@ -600,44 +432,12 @@ export function Terminal() {
         id="term-output"
         onClick={(e) => {
           const t = e.target as HTMLElement
-          if (t.tagName === 'A' || t.tagName === 'BUTTON') return
+          if (t.closest('a, button')) return
           if (window.getSelection()?.toString()) return
           focusInput()
         }}
       >
         <div className="term-scrollback">
-          {!companionDismissed && (
-            <aside className="term-companion" role="note" aria-label="new user shortcuts">
-              <div className="term-companion-sprite term-companion-sprite--robot" aria-hidden="true">
-                <span className="term-robot-antenna" />
-                <span className="term-robot-head">
-                  <span className="term-robot-eye term-robot-eye--left" />
-                  <span className="term-robot-eye term-robot-eye--right" />
-                  <span className="term-robot-mouth" />
-                </span>
-              </div>
-              <div className="term-companion-copy">
-                <p>new here?</p>
-                <p>
-                  type <kbd>tour</kbd> to take a tour, or <kbd>guide</kbd>{' '}
-                  to jump somewhere.
-                </p>
-                <div className="term-companion-actions">
-                  <button type="button" onClick={startTour}>Start tour</button>
-                  <button type="button" onClick={openGuide}>Open guide</button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      dismissCompanion()
-                      inputRef.current?.focus()
-                    }}
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            </aside>
-          )}
           {entries.map((entry, i) => (
             <div
               className="term-entry"
@@ -664,22 +464,6 @@ export function Terminal() {
         {guideOpen && (
           <GuideMenu index={guideIndex} onIndexChange={setGuideIndex} onPick={selectGuideOption} />
         )}
-        {tourStep !== null && (
-          <TourControls
-            step={Math.min(Math.max(tourStep, 1), TOUR_STEPS.length)}
-            total={TOUR_STEPS.length}
-            busy={tourBusy}
-            done={tourStep >= TOUR_STEPS.length}
-            onNext={advanceTour}
-            onBack={() => setTourStep((step) => (step === null ? null : Math.max(0, step - 1)))}
-            onExit={() => {
-              setTourStep(null)
-              setTourBusy(false)
-              setInput('')
-              inputRef.current?.focus()
-            }}
-          />
-        )}
         {completions && !slashOpen && <CompletionsMenu items={completions} />}
         {slashOpen && (
           <SlashMenu
@@ -693,6 +477,20 @@ export function Terminal() {
             }}
           />
         )}
+        <nav className="term-quick" aria-label="quick commands">
+          <span className="term-quick-label">jump to</span>
+          {QUICK_LINKS.map((q) => (
+            <button
+              type="button"
+              key={q.label}
+              className="term-quick-chip"
+              title={`run: ${relativizeCommand(q.cmd, cwd)}`}
+              onClick={() => runFromClick(relativizeCommand(q.cmd, cwd))}
+            >
+              {q.label}
+            </button>
+          ))}
+        </nav>
         <div className="term-prompt">
           <label htmlFor={promptId} className="term-prompt-label">
             <span className="term-brand-prompt">mtif</span>
@@ -713,12 +511,9 @@ export function Terminal() {
             value={input}
             onChange={onChange}
             onKeyDown={onKeyDown}
-            placeholder="type a command - try 'guide', '?', or '/'"
+            placeholder="type a command, or click anything highlighted"
             aria-describedby={error ? `${promptId}-err` : undefined}
-            readOnly={tourStep !== null}
-            autoFocus
           />
-          <span className="term-prompt-cursor" aria-hidden="true" />
         </div>
         {error && (
           <p id={`${promptId}-err`} role="alert" className="term-error">
@@ -727,62 +522,14 @@ export function Terminal() {
         )}
       </form>
 
-      {!hintDismissed && (
-        <aside className="term-tip" role="note" aria-label="new user tip">
-          <span className="term-tip-label">tip</span>
-          <span className="term-tip-body">
-            Quick commands: <kbd>ls</kbd>{' '}
-            <span className="term-tip-gloss">(list)</span>, <kbd>cd</kbd>{' '}
-            <span className="term-tip-gloss">(change directory)</span>, <kbd>cat</kbd>{' '}
-            <span className="term-tip-gloss">(print file)</span>
-          </span>
-          <button
-            type="button"
-            className="term-tip-close"
-            aria-label="dismiss tip"
-            onClick={() => {
-              setHintDismissed(true)
-              inputRef.current?.focus()
-            }}
-          >
-            x
-          </button>
-        </aside>
-      )}
       <footer className="term-foot">
         <span>jerome fisher · management & technology · penn</span>
         <span className="term-foot-key">
-          <kbd>tour</kbd> walkthrough · <kbd>guide</kbd> menu · theme: {theme}
+          <kbd>help</kbd> commands · <kbd>guide</kbd> menu · <kbd>/</kbd> shortcuts · theme: {theme}
         </span>
       </footer>
     </div>
-  )
-}
-
-function TourControls({
-  step,
-  total,
-  busy,
-  done,
-  onNext,
-  onBack,
-  onExit,
-}: {
-  step: number
-  total: number
-  busy: boolean
-  done: boolean
-  onNext: () => void
-  onBack: () => void
-  onExit: () => void
-}) {
-  return (
-    <div className="term-tour-controls" role="group" aria-label="Tour controls">
-      <span>{done ? 'tour complete' : `tour ${step}/${total}`}</span>
-      <button type="button" onClick={onBack} disabled={busy || step <= 1}>Back</button>
-      <button type="button" onClick={onNext} disabled={busy}>{done ? 'Finish' : 'Next'}</button>
-      <button type="button" onClick={onExit}>Exit</button>
-    </div>
+    </RunContext.Provider>
   )
 }
 

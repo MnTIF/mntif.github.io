@@ -2,6 +2,29 @@ import type { ReactNode } from 'react'
 import figlet from 'figlet'
 import standardFont from 'figlet/importable-fonts/Standard.js'
 import { getNode, listDir, resolvePath, type FsDir } from './fs'
+import { RunLink } from './RunLink'
+import { TAGLINE } from './content'
+
+function joinPath(dir: string, name: string): string {
+  return dir === '/' ? `/${name}` : `${dir}/${name}`
+}
+
+/** Clickable file or folder name: folders open and list, files print. */
+function FsName({ path, name, isDir }: { path: string; name: string; isDir: boolean }) {
+  return (
+    <RunLink cmd={isDir ? `cd ${path} && ls` : `cat ${path}`} kind={isDir ? 'dir' : 'file'}>
+      {isDir ? `${name}/` : name}
+    </RunLink>
+  )
+}
+
+export const QUICK_LINKS: { label: string; cmd: string }[] = [
+  { label: 'about', cmd: 'cat /about.md' },
+  { label: 'how we work', cmd: 'cat /model.md' },
+  { label: 'engagements', cmd: 'cd /engagements && ls' },
+  { label: 'team', cmd: 'cd /team && ls' },
+  { label: 'contact', cmd: 'contact' },
+]
 
 let figletFontLoaded = false
 function renderFiglet(text: string): string {
@@ -13,7 +36,7 @@ function renderFiglet(text: string): string {
 }
 
 /** Full-title banner for `whoami` (computed once; Standard font is one figlet “block”). */
-const WHOAMI_BANNER = renderFiglet('M&T Innovation Fund').trimEnd()
+export const WHOAMI_BANNER = renderFiglet('M&T Innovation Fund').trimEnd()
 
 export type Theme = 'dark' | 'light'
 
@@ -25,7 +48,6 @@ export type CmdCtx = {
   theme: Theme
   navigate: (href: string) => void
   history: string[]
-  startTour?: () => void
   openGuide?: () => void
 }
 
@@ -49,11 +71,7 @@ const Whoami = () => (
     <pre className="term-ascii term-ascii--banner" aria-hidden="true">
       {WHOAMI_BANNER}
     </pre>
-    <p className="term-para">
-      M&amp;T Innovation Fund &mdash; a student-led venture organization at the
-      Jerome Fisher Program in Management &amp; Technology, University of
-      Pennsylvania.
-    </p>
+    <p className="term-para term-tagline">{TAGLINE}</p>
   </div>
 )
 
@@ -76,8 +94,8 @@ function HelpOutput({ commands }: { commands: Command[] }) {
           ))}
       </ul>
       <p className="term-line term-line--dim" style={{ marginTop: '1rem' }}>
-        Tip: <kbd>tour</kbd> teaches the terminal &middot; <kbd>guide</kbd> opens
-        a menu &middot; <kbd>/</kbd> opens shortcuts.
+        Tip: click any highlighted name &middot; <kbd>guide</kbd> opens a menu
+        &middot; <kbd>/</kbd> opens shortcuts &middot; chain commands with <kbd>&amp;&amp;</kbd>.
       </p>
     </div>
   )
@@ -91,12 +109,18 @@ export const COMMANDS: Command[] = [
     run: () => <HelpOutput commands={COMMANDS} />,
   },
   {
-    name: 'tour',
-    summary: 'animated walkthrough of terminal basics',
-    usage: 'tour',
+    name: 'about',
+    summary: 'what we do',
+    usage: 'about',
+    run: (_args, ctx) => COMMANDS.find((c) => c.name === 'cat')!.run(['/about.md'], ctx),
+  },
+  {
+    name: 'read',
+    summary: 'open the site as a normal scrolling page',
+    usage: 'read',
     run: (_args, ctx) => {
-      ctx.startTour?.()
-      return <p className="term-line term-line--dim">starting terminal tour...</p>
+      ctx.navigate('/read/')
+      return <p className="term-line term-line--dim">opening /read/&hellip;</p>
     },
   },
   {
@@ -130,7 +154,7 @@ export const COMMANDS: Command[] = [
           <div className="term-ls">
             {entries.map((e) => (
               <span key={e.name} className={e.isDir ? 'term-ls-dir' : 'term-ls-file'}>
-                {e.isDir ? `${e.name}/` : e.name}
+                <FsName path={joinPath(target, e.name)} name={e.name} isDir={e.isDir} />
               </span>
             ))}
           </div>
@@ -154,12 +178,13 @@ export const COMMANDS: Command[] = [
         entries.forEach(([name, child], i) => {
           const isLast = i === entries.length - 1
           const connector = isLast ? '└── ' : '├── '
-          const label = child.kind === 'dir' ? `${name}/` : name
-          const childPath = `${path}/${name}`
+          const childPath = joinPath(path, name)
           lines.push(
             <p key={childPath} className="term-line">
               <span className="term-line--dim">{prefix + connector}</span>
-              <span className={child.kind === 'dir' ? 'term-ls-dir' : 'term-ls-file'}>{label}</span>
+              <span className={child.kind === 'dir' ? 'term-ls-dir' : 'term-ls-file'}>
+                <FsName path={childPath} name={name} isDir={child.kind === 'dir'} />
+              </span>
             </p>,
           )
           if (child.kind === 'dir') walk(child, prefix + (isLast ? '    ' : '│   '), childPath)
@@ -217,11 +242,7 @@ export const COMMANDS: Command[] = [
     name: 'apply',
     summary: 'how to apply',
     usage: 'apply',
-    run: () => (
-      <p className="term-line term-line--dim">
-        we are not currently accepting applications, please check back later.
-      </p>
-    ),
+    run: (_args, ctx) => COMMANDS.find((c) => c.name === 'cat')!.run(['/apply.md'], ctx),
   },
   {
     name: 'contact',
@@ -331,12 +352,12 @@ export const COMMANDS: Command[] = [
     run: () => <HelpOutput commands={COMMANDS} />,
   },
   {
-    name: '/tour',
-    summary: 'start the terminal walkthrough',
-    usage: '/tour',
+    name: '/read',
+    summary: 'open the site as a normal page',
+    usage: '/read',
     run: (_a, ctx) => {
-      ctx.startTour?.()
-      return <p className="term-line term-line--dim">starting terminal tour...</p>
+      ctx.navigate('/read/')
+      return <p className="term-line term-line--dim">opening /read/&hellip;</p>
     },
   },
   {
